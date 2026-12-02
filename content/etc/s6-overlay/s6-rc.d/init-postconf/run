@@ -162,6 +162,61 @@ configure_optional_features() {
 	fi
 }
 
+# Prepend a map to transport_maps (first match wins), dropping any existing
+# copy of it. Pass the map spec (e.g. pcre:/etc/postfix/transport.pcre).
+prepend_transport_map() {
+	new_map="$1"
+	current="$(postconf -h transport_maps || true)"
+	filtered="$(printf '%s' "${current}" \
+		| tr ',' '\n' \
+		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+		| grep -Fxv "${new_map}" \
+		| paste -sd, - || true)"
+	if [ -z "${filtered}" ]; then
+		postconf -e transport_maps="${new_map}"
+	else
+		postconf -e transport_maps="${new_map}, ${filtered}"
+	fi
+}
+
+# Deliver selected domains directly via MX lookup, bypassing the relayhost.
+# A transport entry "smtp:" with an empty nexthop means direct MX delivery,
+# and transport_maps take precedence over relayhost. Uses its own map file so
+# it composes with the external-forward map, which must be consulted first.
+# "example.com" matches that domain only; ".example.com" matches subdomains only.
+configure_direct_domains() {
+	direct_map=/etc/postfix/transport.direct.pcre
+	direct_ref="pcre:${direct_map}"
+	direct_raw="${DIRECT_DOMAINS:-}"
+
+	: >"${direct_map}"
+	for domain in ${direct_raw//,/ }; do
+		if ! printf '%s' "${domain}" | grep -Eq '^\.?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; then
+			echo "WARNING: ignoring invalid DIRECT_DOMAINS entry: ${domain}"
+			continue
+		fi
+		escaped="$(printf '%s' "${domain#.}" | sed -e 's/\./\\./g')"
+		if [ "${domain#.}" != "${domain}" ]; then
+			printf '/^.+@.+\\.%s$/i   smtp:\n' "${escaped}" >>"${direct_map}"
+		else
+			printf '/^.+@%s$/i   smtp:\n' "${escaped}" >>"${direct_map}"
+		fi
+	done
+
+	if ! grep -q '[^[:space:]]' "${direct_map}"; then
+		# Nothing to route directly; make sure no stale reference remains.
+		current="$(postconf -h transport_maps || true)"
+		cleaned="$(printf '%s' "${current}" | tr ',' '\n' \
+			| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+			| grep -Fxv "${direct_ref}" | paste -sd, - || true)"
+		postconf -e transport_maps="${cleaned}"
+		return 0
+	fi
+
+	echo "> Delivering directly (bypassing relay) for: ${direct_raw}"
+	prepend_transport_map "${direct_ref}"
+}
+
 configure_external_forwarding_rewrite() {
 	recipients_raw="${EXTERNAL_FORWARD_RECIPIENTS:-}"
 	rewrite_sender="${EXTERNAL_FORWARD_ENVELOPE_SENDER:-forwarded-bounces@martintwingles.com}"
@@ -227,18 +282,15 @@ configure_external_forwarding_rewrite() {
 		return 0
 	fi
 
+	# Drop the stock hash:/etc/postfix/transport entry, then prepend ours so it
+	# is consulted before any DIRECT_DOMAINS map.
 	current_transport_maps="$(postconf -h transport_maps || true)"
-	filtered_transport_maps="$(printf '%s' "${current_transport_maps}" \
+	postconf -e transport_maps="$(printf '%s' "${current_transport_maps}" \
 		| tr ',' '\n' \
 		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-		| grep -Ev '^(hash:/etc/postfix/transport|pcre:/etc/postfix/transport.pcre)$' \
-		| paste -sd, -)"
-
-	if [ -z "${filtered_transport_maps}" ]; then
-		postconf -e transport_maps="pcre:/etc/postfix/transport.pcre"
-	else
-		postconf -e transport_maps="pcre:/etc/postfix/transport.pcre, ${filtered_transport_maps}"
-	fi
+		| grep -Fxv 'hash:/etc/postfix/transport' \
+		| paste -sd, - || true)"
+	prepend_transport_map "pcre:/etc/postfix/transport.pcre"
 
 	postconf -M "${transport_name}/unix=${transport_name}   unix  -       -       n       -       -       smtp"
 	postconf -P "${transport_name}/unix/sender_canonical_maps=pcre:/etc/postfix/sender_canonical.pcre"
@@ -279,6 +331,7 @@ configure_logging_milter_sasl_tls
 configure_limits_and_throttling
 configure_aliases_and_relay
 configure_optional_features
+configure_direct_domains
 configure_external_forwarding_rewrite
 #finalize_permissions
 validate_postfix_config
