@@ -50,7 +50,6 @@ them for your environment.
 | `RSPAMD_PORT` | `11334` | Rspamd milter port |
 | `WAITSTART_TIMEOUT` | `1m` | Declared value; not consumed by the bundled Postfix startup scripts |
 | `RELAYHOST` | `mail.twc.com` | Upstream SMTP relay; external-forward rewrite requires a relay |
-| `DIRECT_DOMAINS` | empty | Comma-separated domains delivered directly by MX lookup, bypassing `RELAYHOST` (e.g. `gmail.com,googlemail.com`). `example.com` matches that domain only; `.example.com` matches its subdomains only |
 | `RELAY_USERNAME` | unset | Optional upstream relay username |
 | `RELAY_PASSWORD` | unset | Optional upstream relay password; set as a secret |
 | `POSTMASTER_ALIAS` | derived from `MYHOSTNAME` | Destination for postmaster and root aliases |
@@ -67,28 +66,6 @@ relay credentials securely; do not bake credentials into an image.
 The image's `RELAYHOST` and external-forward sender defaults are examples;
 replace them with your provider and verified sender address, or disable the
 optional forwarding rewrite.
-
-### Direct delivery for selected domains
-
-`DIRECT_DOMAINS` generates `/etc/postfix/transport.direct.pcre` with `smtp:`
-entries (empty next hop = direct MX delivery) and adds it to `transport_maps`,
-which takes precedence over `RELAYHOST`. All other mail still uses the relay,
-and relay SASL credentials are unaffected. The external-forward map is
-consulted first, so a forwarded recipient at a direct domain still goes through
-the relay. Verify inside a running container:
-
-```sh
-postconf -h transport_maps
-postmap -q user@gmail.com pcre:/etc/postfix/transport.direct.pcre
-```
-
-Operational caveats for direct delivery:
-
-- Outbound TCP port 25 must be open from your cluster/host.
-- The sending IP needs a matching PTR (reverse DNS) record, and the sending
-  domain needs SPF and DKIM. Without them, Gmail will reject or junk the mail.
-- Direct delivery uses the image's `smtp_tls_security_level=encrypt`, so the
-  destination must offer TLS.
 
 ## Usage
 
