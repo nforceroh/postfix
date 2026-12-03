@@ -28,7 +28,6 @@ ENV \
     SSL_KEY=/etc/postfix/certs/tls.key \
     WAITSTART_TIMEOUT=1m \
     RELAYHOST="mail.twc.com" \
-    EXTERNAL_FORWARD_RECIPIENTS="" \
     EXTERNAL_FORWARD_ENVELOPE_SENDER="forwarded-bounces@martintwingles.com" \
     EXTERNAL_FORWARD_TRANSPORT_NAME="external-forward" \
     EXTERNAL_FORWARD_HEADER_DISPLAY_NAME="Forwarded via martintwingles.com" \

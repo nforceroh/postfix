@@ -163,7 +163,7 @@ configure_optional_features() {
 }
 
 configure_external_forwarding_rewrite() {
-	recipients_raw="${EXTERNAL_FORWARD_RECIPIENTS:-}"
+	marker_token="${EXTERNAL_FORWARD_MARKER_TOKEN:-}"
 	rewrite_sender="${EXTERNAL_FORWARD_ENVELOPE_SENDER:-forwarded-bounces@martintwingles.com}"
 	transport_name="${EXTERNAL_FORWARD_TRANSPORT_NAME:-external-forward}"
 	rewrite_header_from="${EXTERNAL_FORWARD_HEADER_FROM:-}"
@@ -171,13 +171,31 @@ configure_external_forwarding_rewrite() {
 	rewrite_sender_email=""
 	rewrite_header_email=""
 
-	if [ -z "${recipients_raw}" ] || [ -z "${rewrite_sender}" ]; then
-		echo "Skipping external forwarding rewrite (set EXTERNAL_FORWARD_RECIPIENTS and EXTERNAL_FORWARD_ENVELOPE_SENDER to enable)"
+	printf '/^X-Relayer-Forward:.*$/i IGNORE\n' >/etc/postfix/external-forward-marker-cleanup.pcre
+	current_smtp_header_checks="$(postconf -h smtp_header_checks || true)"
+	filtered_smtp_header_checks="$(printf '%s' "${current_smtp_header_checks}" \
+		| tr ',' '\n' \
+		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+		| grep -Ev '^pcre:/etc/postfix/external-forward-marker-cleanup.pcre$' \
+		| paste -sd, -)"
+	if [ -z "${filtered_smtp_header_checks}" ]; then
+		postconf -e smtp_header_checks=pcre:/etc/postfix/external-forward-marker-cleanup.pcre
+	else
+		postconf -e "smtp_header_checks=pcre:/etc/postfix/external-forward-marker-cleanup.pcre, ${filtered_smtp_header_checks}"
+	fi
+
+	if [ -z "${marker_token}" ]; then
+		echo "Skipping external forwarding routing (EXTERNAL_FORWARD_MARKER_TOKEN is unset)"
 		return 0
 	fi
 
+	if [ "${#marker_token}" -lt 32 ] || [[ ! "${marker_token}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+		echo "ERROR: EXTERNAL_FORWARD_MARKER_TOKEN must be at least 32 letters, numbers, underscores, or hyphens"
+		return 1
+	fi
+
 	if [ -z "${RELAYHOST:-}" ]; then
-		echo "ERROR: EXTERNAL_FORWARD_RECIPIENTS is enabled but RELAYHOST is empty; refusing to allow direct external delivery"
+		echo "ERROR: external forwarding requires RELAYHOST; refusing to allow direct external delivery"
 		return 1
 	fi
 
@@ -199,6 +217,7 @@ configure_external_forwarding_rewrite() {
 		echo "ERROR: could not extract valid sender email from EXTERNAL_FORWARD_ENVELOPE_SENDER/EXTERNAL_FORWARD_HEADER_FROM"
 		return 1
 	fi
+	transport_nexthop="${RELAYHOST}"
 	rewrite_sender="${rewrite_sender_email}"
 	header_from_display_name="${header_from_display_name//$'\r'/}"
 	header_from_display_name="${header_from_display_name//$'\n'/}"
@@ -208,36 +227,26 @@ configure_external_forwarding_rewrite() {
 		rewrite_header_from="<${rewrite_header_email}>"
 	fi
 
-	transport_nexthop="${RELAYHOST}"
-
-	echo "Configuring dedicated forwarding sender rewrite via ${transport_name} for: ${recipients_raw}"
+	echo "Configuring marked external forwarding via ${transport_name}"
 
 	# Keep this rewrite isolated to a dedicated transport path.
 	printf '/^.+$/    %s\n' "${rewrite_sender}" >/etc/postfix/sender_canonical.pcre
 
-	: >/etc/postfix/transport.pcre
-	recipients_list="${recipients_raw//,/ }"
-	for recipient in ${recipients_list}; do
-		escaped_recipient="$(printf '%s' "${recipient}" | sed -e 's/[.[\*^$()+?{|]/\\&/g')"
-		printf '/^%s$/i   %s:%s\n' "${escaped_recipient}" "${transport_name}" "${transport_nexthop}" >>/etc/postfix/transport.pcre
-	done
+	cat <<EOF >/etc/postfix/external-forward-routing.pcre
+/^X-Relayer-Forward:[[:space:]]*${marker_token}$/i FILTER ${transport_name}:${transport_nexthop}
+EOF
 
-	if ! grep -q '[^[:space:]]' /etc/postfix/transport.pcre; then
-		echo "No valid EXTERNAL_FORWARD_RECIPIENTS entries found; skipping external forwarding rewrite"
-		return 0
-	fi
-
-	current_transport_maps="$(postconf -h transport_maps || true)"
-	filtered_transport_maps="$(printf '%s' "${current_transport_maps}" \
+	current_header_checks="$(postconf -h header_checks || true)"
+	filtered_header_checks="$(printf '%s' "${current_header_checks}" \
 		| tr ',' '\n' \
 		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-		| grep -Ev '^(hash:/etc/postfix/transport|pcre:/etc/postfix/transport.pcre)$' \
+		| grep -Ev '^pcre:/etc/postfix/external-forward-routing.pcre$' \
 		| paste -sd, -)"
 
-	if [ -z "${filtered_transport_maps}" ]; then
-		postconf -e transport_maps="pcre:/etc/postfix/transport.pcre"
+	if [ -z "${filtered_header_checks}" ]; then
+		postconf -e header_checks="pcre:/etc/postfix/external-forward-routing.pcre"
 	else
-		postconf -e transport_maps="pcre:/etc/postfix/transport.pcre, ${filtered_transport_maps}"
+		postconf -e header_checks="pcre:/etc/postfix/external-forward-routing.pcre, ${filtered_header_checks}"
 	fi
 
 	postconf -M "${transport_name}/unix=${transport_name}   unix  -       -       n       -       -       smtp"
@@ -246,6 +255,7 @@ configure_external_forwarding_rewrite() {
 	# Only one action fires per matched header line, so rewrite From: directly.
 	cat <<EOF >/etc/postfix/external-forward-header-checks.pcre
 /^From:.*$/ REPLACE From: ${rewrite_header_from}
+/^X-Relayer-Forward:.*$/i IGNORE
 EOF
 	postconf -P "${transport_name}/unix/smtp_header_checks=pcre:/etc/postfix/external-forward-header-checks.pcre"
 }

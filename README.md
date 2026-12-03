@@ -54,18 +54,24 @@ them for your environment.
 | `RELAY_PASSWORD` | unset | Optional upstream relay password; set as a secret |
 | `POSTMASTER_ALIAS` | derived from `MYHOSTNAME` | Destination for postmaster and root aliases |
 | `FILTER_MIME` | `false` | Set to `true` to enable the bundled MIME header checks |
-| `EXTERNAL_FORWARD_RECIPIENTS` | empty | Comma-separated recipient addresses for the dedicated forwarding transport |
+| `EXTERNAL_FORWARD_MARKER_TOKEN` | unset | Shared secret; must match Relayer's `POSTFIX_FORWARD_TOKEN` to route Relayer-generated forwards |
 | `EXTERNAL_FORWARD_ENVELOPE_SENDER` | `forwarded-bounces@martintwingles.com` | Envelope sender used by the forwarding transport |
 | `EXTERNAL_FORWARD_TRANSPORT_NAME` | `external-forward` | Name of the generated Postfix transport |
 | `EXTERNAL_FORWARD_HEADER_DISPLAY_NAME` | `Forwarded via martintwingles.com` | Display name for the rewritten `From` header |
 | `EXTERNAL_FORWARD_HEADER_FROM` | empty | Optional verified address for the rewritten `From` header |
 
-When external forwarding is enabled, `RELAYHOST` must be set: initialization
-refuses to configure direct-to-recipient delivery. Configure TLS files and
-relay credentials securely; do not bake credentials into an image.
+Relayer looks up enabled `(mailbox, recipient)` pairs in the MySQL
+`forward_recipients` table and marks the composed forwards with a shared
+secret. Postfix routes only messages carrying that marker through the
+dedicated forwarding transport, then removes the marker before delivery.
+Configure the same high-entropy token as Relayer's `POSTFIX_FORWARD_TOKEN`
+and Postfix's `EXTERNAL_FORWARD_MARKER_TOKEN` (for example, generate it with
+`openssl rand -hex 32`). When the token is configured, `RELAYHOST` must be
+set so marked messages cannot be delivered directly to recipients. Configure
+TLS files and relay credentials securely; do not bake credentials into an image.
 The image's `RELAYHOST` and external-forward sender defaults are examples;
-replace them with your provider and verified sender address, or disable the
-optional forwarding rewrite.
+replace them with your provider and verified sender address. With no marker
+token configured, Postfix leaves external forwarding routing disabled.
 
 ## Usage
 

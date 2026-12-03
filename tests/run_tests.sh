@@ -58,7 +58,8 @@ check "s6 service database is populated" \
 	in_image sh -c '[ -d /etc/s6-overlay/s6-rc.d ] && [ -n "$(ls -A /etc/s6-overlay/s6-rc.d)" ]'
 
 # --- static filesystem checks (need no external services) -------------------
-
+check "external forwarding marker selects dedicated transport" \
+	in_image "EXTERNAL_FORWARD_MARKER_TOKEN=smoke-token-0123456789abcdef0123456789abcdef MYHOSTNAME=mail.example.com MYNETWORKS=127.0.0.0/8 DOVECOT_HOST=127.0.0.1 DOVECOT_LMTP=24 DOVECOT_SASL=12345 SSL_CERT=/etc/ssl/cert.pem SSL_KEY=/etc/ssl/key.pem PROXY_MAILNAME=mail.example.com bash /etc/s6-overlay/s6-rc.d/init-postconf/run >/dev/null && grep -Fq 'FILTER external-forward:mail.twc.com' /etc/postfix/external-forward-routing.pcre && postmap -q 'X-Relayer-Forward: smoke-token-0123456789abcdef0123456789abcdef' pcre:/etc/postfix/external-forward-routing.pcre | grep -Fxq 'FILTER external-forward:mail.twc.com' && ! postmap -q 'X-Relayer-Forward: untrusted-marker' pcre:/etc/postfix/external-forward-routing.pcre | grep -q . && postmap -q 'X-Relayer-Forward: untrusted-marker' pcre:/etc/postfix/external-forward-marker-cleanup.pcre | grep -Fxq IGNORE"
 
 # --- boot check -------------------------------------------------------------
 # Leaf images need external services (databases, rspamd, ...) to settle, so
